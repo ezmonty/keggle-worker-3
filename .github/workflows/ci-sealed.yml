@@ -91,10 +91,18 @@ on:
         description: "the runner's shared deadline in whole seconds, 1-7200 (_RUN_WALL_MAX); default '' = 2000 (_RUN_WALL_DEFAULT). The runner refuses anything else, sealed"
         required: false
         default: ''
+      runner_image:
+        description: optional curated GitHub-hosted Linux runner label
+        type: choice
+        options:
+          - ubuntu-latest
+          - ubuntu-24.04
+        required: false
+        default: ubuntu-latest
 permissions: {}
 jobs:
   ci:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image == 'ubuntu-24.04' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 125         # >= the largest wall a dispatch may declare (_RUN_WALL_MAX, 7200 s) + 5 min setup/seal/upload; the sealed TIMEOUT red stays reachable
     strategy:
       fail-fast: false          # one shard failing must NOT cancel the siblings — each shard is independent
@@ -124,6 +132,22 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U valor" --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
+      - name: refuse unsupported hosted runner image
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          try:
+              with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
+                  inputs = json.loads(event.read(1048576)).get("inputs") or {}
+              valid = isinstance(inputs, dict) and inputs.get("runner_image", "ubuntu-latest") in (
+                  "ubuntu-latest", "ubuntu-24.04",
+              )
+          except (OSError, KeyError, ValueError, AttributeError):
+              valid = False
+          if not valid:
+              raise SystemExit("refused: invalid hosted runner image request")
+          PY
       # Optional interpreter pin (sealed-ci-channel-spec §2.2 item 2 / §5 K2): a dispatcher that must match its
       # sovereign runner's Python (valor = 3.11) passes `python_version`; the default '' SKIPS this step entirely so
       # every existing caller keeps the image's system python3 unchanged. setup-python needs NO checkout (no `cache:`)
